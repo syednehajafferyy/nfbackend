@@ -1,21 +1,42 @@
 const nodemailer = require('nodemailer');
 const db = require('../config/db');
 
+function getSmtpConfig() {
+  const host = (process.env.SMTP_HOST || '').trim().replace(/^["']|["']$/g, '');
+  const port = Number((process.env.SMTP_PORT || '465').toString().trim()) || 465;
+  const secure =
+    port === 465
+      ? true
+      : String(process.env.SMTP_SECURE || '').trim().toLowerCase() === 'true' && port !== 587;
+  const user = (process.env.SMTP_USER || '').trim().replace(/^["']|["']$/g, '');
+  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  const from = (process.env.EMAIL_FROM || '').trim().replace(/^["']|["']$/g, '') || user;
+
+  return { host, port, secure, user, pass, from };
+}
+
 function createTransporter() {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) {
+  const { host, port, secure, user, pass } = getSmtpConfig();
+  if (!host || !user || !pass) {
     return null;
   }
-  return nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
+
+  const transportOpts = {
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    family: 4,
     connectionTimeout: 10000,
     greetingTimeout: 10000,
-  });
+    socketTimeout: 15000,
+  };
+
+  if (host.includes('gmail.com') && port === 587) {
+    transportOpts.requireTLS = true;
+  }
+
+  return nodemailer.createTransport(transportOpts);
 }
 
 function getFulfillmentEstimate(status) {
@@ -164,9 +185,11 @@ async function attemptEmailDelivery(logRow) {
     return { ...logRow, status: 'FAILED', last_error: errMsg };
   }
 
+  const { from } = getSmtpConfig();
+
   try {
     await transporter.sendMail({
-      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+      from,
       to: logRow.recipient_email,
       subject: logRow.subject,
       html: logRow.html_body,
@@ -179,11 +202,12 @@ async function attemptEmailDelivery(logRow) {
     );
     return updated.rows[0];
   } catch (err) {
-    console.error('[EMAIL] Transport error (non-blocking):', err.message);
+    const detailedError = `[code=${err.code || 'UNKNOWN'}${err.responseCode ? ` responseCode=${err.responseCode}` : ''}] ${err.message}`;
+    console.error('[EMAIL] Transport error (non-blocking):', detailedError);
     const updated = await db.query(
       `UPDATE email_logs SET status = 'FAILED', attempts = attempts + 1, last_error = $1, updated_at = NOW()
        WHERE id = $2 RETURNING *`,
-      [err.message.slice(0, 500), logRow.id]
+      [detailedError.slice(0, 500), logRow.id]
     );
     return updated.rows[0];
   }

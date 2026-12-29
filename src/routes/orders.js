@@ -128,10 +128,12 @@ router.post('/orders', requireAuth, async (req, res) => {
 
     await client.query('COMMIT');
 
-    // Fire-and-forget dual notification dispatch (in-app + HTML email) — never blocks order confirmation
-    dispatchOrderNotification(order, verifiedLineItems, 'ORDER_PLACED').catch((e) =>
-      console.error('[ORDER] Async notification dispatch error:', e.message)
-    );
+    // Await dual notification dispatch (in-app + HTML email) inside try/catch so Vercel serverless completes delivery before returning
+    try {
+      await dispatchOrderNotification(order, verifiedLineItems, 'ORDER_PLACED');
+    } catch (e) {
+      console.error('[ORDER] Notification dispatch error (non-blocking):', e.message);
+    }
 
     return res.status(201).json({ order, items: verifiedLineItems });
   } catch (err) {
